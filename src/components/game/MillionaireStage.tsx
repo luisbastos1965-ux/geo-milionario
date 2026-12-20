@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BookOpen,
   Compass,
@@ -16,24 +16,128 @@ import {
   XCircle,
   Zap,
   Layers,
+  ArrowUp,
+  Lightbulb,
+  X,
+  LogOut,
 } from "lucide-react";
 import { QUESTIONS, Question } from "@/data/questions";
 import { sfx } from "@/lib/sound";
 
-type Phase = "intro" | "playing" | "locked" | "revealed" | "won" | "lost";
+type Phase =
+  | "intro"
+  | "playing"
+  | "locked"
+  | "revealed"
+  | "levelUp"
+  | "won"
+  | "lost";
 type GameMode = "classic" | "quick";
 
 const LETTERS = ["A", "B", "C", "D"] as const;
 
+const CLASSIC_RANKS = [
+  "Estudante",
+  "Explorador",
+  "Observador",
+  "Cartógrafo",
+  "Técnico de Campo",
+  "Analista SIG",
+  "Hidrólogo",
+  "Geólogo",
+  "Urbanista",
+  "Geógrafo Sénior",
+  "Investigador",
+  "Especialista em Litoral",
+  "Consultor Ambiental",
+  "Professor Catedrático",
+  "Mestre da Geografia",
+];
+
+const QUICK_RANKS = [
+  "Estudante",
+  "Cartógrafo",
+  "Técnico de Campo",
+  "Hidrólogo",
+  "Mestre da Geografia",
+];
+
+type QuestionWithDifficulty = Question & {
+  difficulty?: "facil" | "medio" | "dificil";
+};
+
+function shuffle<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function buildDeck(mode: GameMode): Question[] {
+  const pool = QUESTIONS as QuestionWithDifficulty[];
+  const hasDifficulty = pool.some((q) => Boolean(q.difficulty));
+
+  if (!hasDifficulty) {
+    // Fallback compatível com o questions.ts atual (sem o campo difficulty)
+    if (mode === "quick") {
+      const picked = shuffle(pool).slice(0, 5);
+      return picked.map((q, i) => ({
+        ...q,
+        prize: QUICK_RANKS[i],
+        safe: i === 2,
+      }));
+    }
+    const picked = shuffle(pool).slice(0, 15);
+    return picked.map((q, i) => ({
+      ...q,
+      prize: CLASSIC_RANKS[i] ?? q.prize,
+      safe: i === 4 || i === 9,
+    }));
+  }
+
+  const easy = shuffle(pool.filter((q) => q.difficulty === "facil"));
+  const medium = shuffle(pool.filter((q) => q.difficulty === "medio"));
+  const hard = shuffle(pool.filter((q) => q.difficulty === "dificil"));
+
+  if (mode === "quick") {
+    const picked = [
+      ...easy.slice(0, 2),
+      ...medium.slice(0, 2),
+      ...hard.slice(0, 1),
+    ];
+    return picked.map((q, i) => ({
+      ...q,
+      prize: QUICK_RANKS[i],
+      safe: i === 2,
+    }));
+  }
+
+  const picked = [
+    ...easy.slice(0, 5),
+    ...medium.slice(0, 5),
+    ...hard.slice(0, 5),
+  ];
+  return picked.map((q, i) => ({
+    ...q,
+    prize: CLASSIC_RANKS[i],
+    safe: i === 4 || i === 9,
+  }));
+}
+
 export function MillionaireStage() {
   const [phase, setPhase] = useState<Phase>("intro");
   const [gameMode, setGameMode] = useState<GameMode>("classic");
+  const [deck, setDeck] = useState<Question[]>(() => QUESTIONS);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [eliminated, setEliminated] = useState<number[]>([]);
   const [used5050, setUsed5050] = useState(false);
   const [usedGlossary, setUsedGlossary] = useState(false);
   const [usedGeographer, setUsedGeographer] = useState(false);
+  const [showLifelinesModal, setShowLifelinesModal] = useState(false);
+  const [showExitModal, setShowExitModal] = useState(false);
   const [activeHint, setActiveHint] = useState<{
     title: string;
     text: string;
@@ -42,22 +146,13 @@ export function MillionaireStage() {
   const [mistakes, setMistakes] = useState<
     { question: Question; chosenIndex: number }[]
   >([]);
-
-  const deck = useMemo(() => {
-    if (gameMode === "quick") {
-      return [
-        QUESTIONS[0],
-        QUESTIONS[3],
-        QUESTIONS[4],
-        QUESTIONS[6],
-        QUESTIONS[14],
-      ];
-    }
-    return QUESTIONS;
-  }, [gameMode]);
+  const [levelUpTarget, setLevelUpTarget] = useState<number>(0);
+  const [levelUpAdvanced, setLevelUpAdvanced] = useState(false);
 
   const currentQ = deck[currentIdx] ?? deck[0];
   const progressPct = Math.round(((currentIdx + 1) / deck.length) * 100);
+  const remainingLifelines =
+    (used5050 ? 0 : 1) + (usedGlossary ? 0 : 1) + (usedGeographer ? 0 : 1);
 
   const getSafePrize = (idx: number) => {
     let safe = "Iniciante";
@@ -69,16 +164,59 @@ export function MillionaireStage() {
 
   const resetGame = (targetMode: GameMode = gameMode) => {
     setGameMode(targetMode);
+    setDeck(buildDeck(targetMode));
     setCurrentIdx(0);
     setSelected(null);
     setEliminated([]);
     setUsed5050(false);
     setUsedGlossary(false);
     setUsedGeographer(false);
+    setShowLifelinesModal(false);
+    setShowExitModal(false);
     setActiveHint(null);
     setMistakes([]);
+    setLevelUpAdvanced(false);
     setPhase("playing");
   };
+
+  const handleExitToMenu = () => {
+    setShowExitModal(false);
+    setShowLifelinesModal(false);
+    setActiveHint(null);
+    setSelected(null);
+    setEliminated([]);
+    setCurrentIdx(0);
+    setPhase("intro");
+  };
+
+  const finishLevelUp = () => {
+    setCurrentIdx(levelUpTarget);
+    setSelected(null);
+    setEliminated([]);
+    setActiveHint(null);
+    setShowLifelinesModal(false);
+    setLevelUpAdvanced(false);
+    setPhase("playing");
+  };
+
+  // Animação automática da fase de subida de nível (2 segundos)
+  useEffect(() => {
+    if (phase !== "levelUp") return;
+
+    const animTimer = window.setTimeout(() => {
+      setLevelUpAdvanced(true);
+    }, 350);
+
+    const nextTimer = window.setTimeout(() => {
+      finishLevelUp();
+    }, 2000);
+
+    return () => {
+      window.clearTimeout(animTimer);
+      window.clearTimeout(nextTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, levelUpTarget]);
 
   const handleSelectOption = (i: number) => {
     if (
@@ -95,6 +233,7 @@ export function MillionaireStage() {
   const handleConfirm = () => {
     if (phase !== "locked" || selected === null) return;
     if (soundOn) sfx.lock();
+    setShowLifelinesModal(false);
 
     window.setTimeout(() => {
       const isRight = selected === currentQ.correctIndex;
@@ -116,11 +255,9 @@ export function MillionaireStage() {
       if (currentIdx + 1 >= deck.length) {
         setPhase("won");
       } else {
-        setCurrentIdx((i) => i + 1);
-        setSelected(null);
-        setEliminated([]);
-        setActiveHint(null);
-        setPhase("playing");
+        setLevelUpTarget(currentIdx + 1);
+        setLevelUpAdvanced(false);
+        setPhase("levelUp");
       }
     } else {
       setPhase("lost");
@@ -131,13 +268,14 @@ export function MillionaireStage() {
     if (used5050 || (phase !== "playing" && phase !== "locked")) return;
     if (soundOn) sfx.lifeline();
     const wrongIndices = [0, 1, 2, 3].filter((i) => i !== currentQ.correctIndex);
-    const shuffled = wrongIndices.sort(() => Math.random() - 0.5).slice(0, 2);
+    const shuffled = shuffle(wrongIndices).slice(0, 2);
     setEliminated(shuffled);
     if (selected !== null && shuffled.includes(selected)) {
       setSelected(null);
       setPhase("playing");
     }
     setUsed5050(true);
+    setShowLifelinesModal(false);
   };
 
   const triggerGlossary = () => {
@@ -148,6 +286,7 @@ export function MillionaireStage() {
       title: "Pista do Glossário",
       text: currentQ.glossaryHint,
     });
+    setShowLifelinesModal(false);
   };
 
   const triggerGeographer = () => {
@@ -158,6 +297,7 @@ export function MillionaireStage() {
       title: "Dica do Geógrafo",
       text: currentQ.geographerTip,
     });
+    setShowLifelinesModal(false);
   };
 
   // === ECRÃ INICIAL ===
@@ -284,8 +424,13 @@ export function MillionaireStage() {
             </svg>
           </div>
 
-          <h1 className="bg-gradient-to-b from-white via-amber-100 to-amber-400 bg-clip-text text-4xl font-black uppercase tracking-wider text-transparent sm:text-5xl">
-            Quem Quer Ser Geógrafo
+          <h1 className="flex flex-col items-center uppercase">
+            <span className="whitespace-nowrap text-sm font-bold tracking-[0.28em] text-amber-100/90 sm:text-base">
+              Quem Quer Ser
+            </span>
+            <span className="mt-1 bg-gradient-to-b from-white via-amber-100 to-amber-400 bg-clip-text text-4xl font-black tracking-wider text-transparent sm:text-5xl">
+              Geógrafo
+            </span>
           </h1>
 
           {/* Seletor de Modo de Jogo */}
@@ -334,6 +479,66 @@ export function MillionaireStage() {
           >
             Iniciar Jogo
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  // === ECRÃ DE TRANSIÇÃO: SUBIDA DE NÍVEL ===
+  if (phase === "levelUp") {
+    const windowSize = Math.min(5, deck.length);
+    const startIdx = Math.max(
+      0,
+      Math.min(levelUpTarget - 2, deck.length - windowSize)
+    );
+    const visibleSteps = deck
+      .slice(startIdx, startIdx + windowSize)
+      .map((q, offset) => ({ q, idx: startIdx + offset }))
+      .reverse();
+    const activeStep = levelUpAdvanced ? levelUpTarget : currentIdx;
+    const reachedSafe = deck[currentIdx]?.safe;
+
+    return (
+      <div className="relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[#020617] px-5 py-8 text-slate-100">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(251,191,36,0.16)_0%,transparent_65%)]" />
+
+        <div className="relative flex w-full max-w-sm flex-col items-center text-center">
+          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-amber-400/60 bg-amber-500/15 text-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.35)]">
+            <ArrowUp
+              className={`h-6 w-6 transition-transform duration-500 ${
+                levelUpAdvanced ? "-translate-y-0.5 scale-110" : "translate-y-1"
+              }`}
+            />
+          </div>
+
+          <p className="text-[11px] font-bold uppercase tracking-[0.26em] text-amber-400">
+            {reachedSafe ? "Patamar Seguro Alcançado!" : "A Subir de Nível"}
+          </p>
+          <h2 className="mt-1 text-2xl font-black text-white transition-all duration-500">
+            {deck[activeStep]?.prize}
+          </h2>
+
+          {/* Escada animada apenas com os nomes dos níveis */}
+          <div className="mt-6 w-full space-y-2.5 rounded-3xl border border-blue-800/70 bg-[#040c21]/90 p-4 shadow-2xl backdrop-blur-md">
+            {visibleSteps.map(({ q, idx }) => {
+              const isActive = idx === activeStep;
+              const isPassed = idx < activeStep;
+              return (
+                <div
+                  key={q.id}
+                  className={`flex items-center justify-center rounded-2xl px-4 py-3 text-center text-sm transition-all duration-500 ${
+                    isActive
+                      ? "scale-[1.04] bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 font-black tracking-wide text-slate-950 shadow-[0_0_28px_rgba(251,191,36,0.5)]"
+                      : isPassed
+                      ? "border border-emerald-500/35 bg-emerald-950/40 font-semibold text-emerald-300/90"
+                      : "border border-dashed border-slate-700/60 bg-slate-950/35 font-medium text-slate-500 opacity-65"
+                  }`}
+                >
+                  <span className="truncate">{q.prize}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
     );
@@ -430,41 +635,69 @@ export function MillionaireStage() {
     );
   }
 
+  const isAnswerCorrect = selected === currentQ.correctIndex;
+
   // === PALCO PRINCIPAL ===
   return (
     <div className="relative flex min-h-[100dvh] flex-col overflow-hidden bg-[#020617] text-slate-100">
       <div className="pointer-events-none absolute -top-24 left-1/3 h-80 w-80 rounded-full bg-blue-600/20 blur-[120px]" />
       <div className="pointer-events-none absolute bottom-0 right-1/4 h-72 w-72 rounded-full bg-indigo-600/15 blur-[120px]" />
 
-      {/* Topbar: Progresso, Estatuto, Som e barra fina de progresso */}
+      {/* Topbar clean: Ícone + Geógrafo, Ajudas, Som e Abandonar */}
       <header className="relative z-10 border-b border-blue-900/50 bg-[#040c21]/80 backdrop-blur-md">
         <div className="flex items-center justify-between px-4 py-3 sm:px-5">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-full border border-amber-400/60 bg-blue-950 text-amber-300">
               <Compass className="h-4 w-4" />
             </span>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-amber-400 tabular-nums">
-                Questão {currentIdx + 1}/{deck.length}
-              </p>
-              <p className="text-xs font-bold text-slate-100">
-                {currentQ.prize}
-              </p>
-            </div>
+            <span className="text-xs font-black uppercase tracking-[0.22em] text-amber-100/90">
+              Geógrafo
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSoundOn((s) => !s)}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-blue-900 bg-slate-950 text-slate-300 hover:text-amber-300"
-            aria-label="Alternar som"
-          >
-            {soundOn ? (
-              <Volume2 className="h-4 w-4" />
-            ) : (
-              <VolumeX className="h-4 w-4 text-slate-600" />
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            {/* Botão único de Ajudas */}
+            <button
+              type="button"
+              disabled={phase === "revealed"}
+              onClick={() => setShowLifelinesModal(true)}
+              aria-label="Abrir ajudas"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition ${
+                phase === "revealed"
+                  ? "border-slate-800 bg-slate-900/50 text-slate-600 cursor-not-allowed"
+                  : remainingLifelines > 0
+                  ? "border-amber-400/55 bg-amber-950/35 text-amber-200 hover:border-amber-300 hover:bg-amber-900/45"
+                  : "border-slate-700 bg-slate-900/70 text-slate-400"
+              }`}
+            >
+              <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
+              <span className="tabular-nums">{remainingLifelines}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSoundOn((s) => !s)}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-blue-900 bg-slate-950 text-slate-300 hover:text-amber-300"
+              aria-label="Alternar som"
+            >
+              {soundOn ? (
+                <Volume2 className="h-4 w-4" />
+              ) : (
+                <VolumeX className="h-4 w-4 text-slate-600" />
+              )}
+            </button>
+
+            {/* Botão de abandonar / voltar ao menu */}
+            <button
+              type="button"
+              onClick={() => setShowExitModal(true)}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-blue-900 bg-slate-950 text-slate-300 transition hover:border-rose-400/60 hover:text-rose-300"
+              aria-label="Voltar ao menu inicial"
+              title="Voltar ao menu inicial"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Barra de progresso dourada */}
@@ -476,60 +709,179 @@ export function MillionaireStage() {
         </div>
       </header>
 
-      {/* Corpo: alinhado ao topo no telemóvel e centrado no PC */}
-      <main className="relative z-10 mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-start gap-5 px-4 pt-4 pb-8 lg:grid-cols-[1fr_240px] lg:items-center lg:py-6">
-        <div className="space-y-3.5 sm:space-y-4">
-          {/* Barra simétrica das 3 Ajudas */}
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              disabled={used5050 || (phase !== "playing" && phase !== "locked")}
-              onClick={trigger5050}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full border px-3 py-2 text-[11px] font-bold transition ${
-                used5050
-                  ? "border-slate-800 bg-slate-900/50 text-slate-600 line-through"
-                  : "border-blue-400/60 bg-blue-950/80 text-blue-100 hover:border-amber-400 hover:text-amber-300"
-              }`}
-            >
-              <Split className="h-3.5 w-3.5 shrink-0" />
-              <span>50:50</span>
-            </button>
+      {/* Modal das 3 Ajudas */}
+      {showLifelinesModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 px-4 backdrop-blur-sm"
+          onClick={() => setShowLifelinesModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-amber-400/45 bg-gradient-to-b from-[#0b1f4d] to-[#040c21] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-amber-400">
+                  Ajudas disponíveis ({remainingLifelines})
+                </p>
+                <h3 className="text-base font-black text-white">
+                  Escolhe uma ajuda
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLifelinesModal(false)}
+                aria-label="Fechar janela de ajudas"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-            <button
-              type="button"
-              disabled={
-                usedGlossary || (phase !== "playing" && phase !== "locked")
-              }
-              onClick={triggerGlossary}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full border px-3 py-2 text-[11px] font-bold transition ${
-                usedGlossary
-                  ? "border-slate-800 bg-slate-900/50 text-slate-600 line-through"
-                  : "border-blue-400/60 bg-blue-950/80 text-blue-100 hover:border-amber-400 hover:text-amber-300"
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5 shrink-0" />
-              <span>Glossário</span>
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={used5050}
+                onClick={trigger5050}
+                className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition ${
+                  used5050
+                    ? "border-slate-800 bg-slate-900/40 text-slate-500 cursor-not-allowed"
+                    : "border-amber-400/45 bg-amber-950/25 text-slate-100 hover:border-amber-300 hover:bg-amber-900/35"
+                }`}
+              >
+                <span
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    used5050
+                      ? "bg-slate-800 text-slate-600"
+                      : "bg-amber-400/15 text-amber-300"
+                  }`}
+                >
+                  <Split className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p
+                    className={`text-sm font-bold ${
+                      used5050 ? "line-through" : "text-white"
+                    }`}
+                  >
+                    50:50
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Elimina duas opções incorretas
+                  </p>
+                </div>
+              </button>
 
-            <button
-              type="button"
-              disabled={
-                usedGeographer || (phase !== "playing" && phase !== "locked")
-              }
-              onClick={triggerGeographer}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full border px-3 py-2 text-[11px] font-bold transition ${
-                usedGeographer
-                  ? "border-slate-800 bg-slate-900/50 text-slate-600 line-through"
-                  : "border-blue-400/60 bg-blue-950/80 text-blue-100 hover:border-amber-400 hover:text-amber-300"
-              }`}
-            >
-              <Compass className="h-3.5 w-3.5 shrink-0" />
-              <span>Geógrafo</span>
-            </button>
+              <button
+                type="button"
+                disabled={usedGlossary}
+                onClick={triggerGlossary}
+                className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition ${
+                  usedGlossary
+                    ? "border-slate-800 bg-slate-900/40 text-slate-500 cursor-not-allowed"
+                    : "border-amber-400/45 bg-amber-950/25 text-slate-100 hover:border-amber-300 hover:bg-amber-900/35"
+                }`}
+              >
+                <span
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    usedGlossary
+                      ? "bg-slate-800 text-slate-600"
+                      : "bg-amber-400/15 text-amber-300"
+                  }`}
+                >
+                  <BookOpen className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p
+                    className={`text-sm font-bold ${
+                      usedGlossary ? "line-through" : "text-white"
+                    }`}
+                  >
+                    Pista do Glossário
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Mostra a definição do conceito-chave
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={usedGeographer}
+                onClick={triggerGeographer}
+                className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition ${
+                  usedGeographer
+                    ? "border-slate-800 bg-slate-900/40 text-slate-500 cursor-not-allowed"
+                    : "border-amber-400/45 bg-amber-950/25 text-slate-100 hover:border-amber-300 hover:bg-amber-900/35"
+                }`}
+              >
+                <span
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    usedGeographer
+                      ? "bg-slate-800 text-slate-600"
+                      : "bg-amber-400/15 text-amber-300"
+                  }`}
+                >
+                  <Compass className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p
+                    className={`text-sm font-bold ${
+                      usedGeographer ? "line-through" : "text-white"
+                    }`}
+                  >
+                    Dica do Geógrafo
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Dá uma orientação prática para raciocinar
+                  </p>
+                </div>
+              </button>
+            </div>
           </div>
+        </div>
+      )}
 
-          {/* Pista compacta */}
-          {activeHint && (
+      {/* Modal de confirmação para sair */}
+      {showExitModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 px-4 backdrop-blur-sm"
+          onClick={() => setShowExitModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-blue-500/40 bg-gradient-to-b from-[#0b1f4d] to-[#040c21] p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-black text-white">Abandonar jogo?</h3>
+            <p className="mt-2 text-sm leading-relaxed text-slate-300">
+              Vais regressar ao menu inicial e o progresso desta partida será
+              perdido.
+            </p>
+            <div className="mt-6 grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setShowExitModal(false)}
+                className="flex h-11 items-center justify-center rounded-full border border-slate-600 bg-slate-900/80 px-4 text-xs font-bold uppercase tracking-wider text-slate-200 transition hover:bg-slate-800"
+              >
+                Continuar
+              </button>
+              <button
+                type="button"
+                onClick={handleExitToMenu}
+                className="flex h-11 items-center justify-center rounded-full border border-transparent bg-rose-500 px-4 text-xs font-bold uppercase tracking-wider text-white transition hover:bg-rose-400"
+              >
+                Sair
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Corpo centrado e limpo */}
+      <main className="relative z-10 mx-auto flex w-full max-w-3xl flex-1 flex-col justify-start px-4 pt-5 pb-8 lg:justify-center lg:py-8">
+        <div className="space-y-4">
+          {/* Pista compacta (apenas visível enquanto se escolhe a resposta) */}
+          {activeHint && phase !== "revealed" && (
             <div className="rounded-2xl border border-amber-400/45 bg-amber-950/35 px-3.5 py-2.5 text-[11px] leading-snug text-amber-100 shadow-[0_0_24px_rgba(251,191,36,0.12)] sm:text-xs">
               <strong className="mr-1.5 uppercase tracking-wider text-amber-300">
                 {activeHint.title}:
@@ -539,109 +891,128 @@ export function MillionaireStage() {
           )}
 
           {/* Caixa principal da Pergunta */}
-          <div className="relative rounded-3xl border-2 border-blue-400/60 bg-gradient-to-b from-[#0a1d4a] via-[#061233] to-[#040c21] px-5 py-5 text-center shadow-[0_0_45px_rgba(37,99,235,0.22)] sm:px-6 sm:py-7">
+          <div className="relative rounded-3xl border-2 border-blue-400/75 bg-gradient-to-b from-[#0b2152] via-[#07153a] to-[#040c21] px-5 py-6 text-center shadow-[0_12px_45px_rgba(37,99,235,0.28)] sm:px-6 sm:py-8">
             <h2 className="text-base font-bold leading-snug text-white sm:text-xl md:text-2xl">
               {currentQ.prompt}
             </h2>
           </div>
 
-          {/* Grelha de opções A/B/C/D — com fracionamento e quadrado de confirmação */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {currentQ.options.map((opt, i) => {
-              const isElim = eliminated.includes(i);
-              const isSelected = selected === i;
-              const isCorrect = i === currentQ.correctIndex;
-              const isLockedChoice = phase === "locked" && isSelected;
+          {/* Grelha de opções A/B/C/D OU Caixa de Explicação em destaque */}
+          {phase !== "revealed" ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {currentQ.options.map((opt, i) => {
+                const isElim = eliminated.includes(i);
+                const isSelected = selected === i;
+                const isLockedChoice = phase === "locked" && isSelected;
 
-              let style =
-                "border-blue-400/50 bg-gradient-to-r from-[#07163b] via-[#0b2259] to-[#07163b] text-slate-100 hover:border-amber-400 hover:from-[#0c235c] hover:to-[#0c235c]";
+                let style =
+                  "border-blue-400/45 bg-gradient-to-r from-[#07163b] via-[#0b2259] to-[#07163b] text-slate-100 hover:border-amber-400 hover:from-[#0c235c] hover:to-[#0c235c]";
 
-              if (isLockedChoice) {
-                style =
-                  "border-amber-300 bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 text-slate-950 shadow-[0_0_28px_rgba(251,191,36,0.45)]";
-              } else if (phase === "revealed") {
-                if (isCorrect) {
+                if (isLockedChoice) {
                   style =
-                    "border-emerald-300 bg-gradient-to-r from-emerald-700 via-emerald-500 to-emerald-700 text-slate-950 shadow-[0_0_30px_rgba(16,185,129,0.5)]";
-                } else if (isSelected && !isCorrect) {
+                    "border-amber-300 bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 text-slate-950 shadow-[0_0_28px_rgba(251,191,36,0.45)]";
+                } else if (isElim) {
                   style =
-                    "border-rose-300 bg-gradient-to-r from-rose-800 via-rose-600 to-rose-800 text-white shadow-[0_0_28px_rgba(244,63,94,0.45)]";
-                } else {
-                  style = "border-blue-950/70 bg-slate-950/40 text-slate-500";
+                    "border-slate-900 bg-slate-950/30 text-transparent cursor-not-allowed select-none";
                 }
-              } else if (isElim) {
-                style =
-                  "border-slate-900 bg-slate-950/30 text-transparent cursor-not-allowed select-none";
-              }
 
-              return (
-                <div key={i} className="flex items-stretch gap-2">
-                  <button
-                    type="button"
-                    disabled={phase === "revealed" || isElim}
-                    onClick={() => handleSelectOption(i)}
-                    className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl border-2 px-4 py-4 text-left text-sm font-semibold transition-all duration-200 sm:px-5 sm:py-5 ${style}`}
-                  >
-                    <span
-                      className={`shrink-0 font-black ${
-                        isElim
-                          ? "text-transparent"
-                          : isLockedChoice
-                          ? "text-slate-950"
-                          : phase === "revealed" && isCorrect
-                          ? "text-slate-950"
-                          : "text-amber-400"
-                      }`}
-                    >
-                      {LETTERS[i]}:
-                    </span>
-                    <span className="flex-1 leading-snug">{opt}</span>
-                    {phase === "revealed" && isCorrect && (
-                      <CheckCircle2 className="h-5 w-5 shrink-0 text-slate-950" />
-                    )}
-                    {phase === "revealed" && isSelected && !isCorrect && (
-                      <XCircle className="h-5 w-5 shrink-0 text-white" />
-                    )}
-                  </button>
-
-                  {/* Quadrado de confirmação à direita quando a opção está selecionada */}
-                  {isLockedChoice && (
+                return (
+                  <div key={i} className="flex items-stretch gap-2">
                     <button
                       type="button"
-                      onClick={handleConfirm}
-                      aria-label={`Confirmar opção ${LETTERS[i]}`}
-                      className="flex aspect-square shrink-0 items-center justify-center rounded-2xl border-2 border-amber-200 bg-gradient-to-b from-amber-300 to-amber-500 px-3 text-slate-950 shadow-[0_0_24px_rgba(251,191,36,0.5)] transition hover:scale-105 hover:from-amber-200 hover:to-amber-400 active:scale-95"
+                      disabled={isElim}
+                      onClick={() => handleSelectOption(i)}
+                      className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl border-2 px-4 py-4 text-left text-sm font-semibold transition-all duration-200 sm:px-5 sm:py-5 ${style}`}
                     >
-                      <Check className="h-6 w-6 stroke-[3]" />
+                      <span
+                        className={`shrink-0 font-black ${
+                          isElim
+                            ? "text-transparent"
+                            : isLockedChoice
+                            ? "text-slate-950"
+                            : "text-amber-400"
+                        }`}
+                      >
+                        {LETTERS[i]}:
+                      </span>
+                      <span className="flex-1 leading-snug">{opt}</span>
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
 
-          {phase === "revealed" && (
+                    {/* Quadrado de confirmação à direita quando a opção está selecionada */}
+                    {isLockedChoice && (
+                      <button
+                        type="button"
+                        onClick={handleConfirm}
+                        aria-label={`Confirmar opção ${LETTERS[i]}`}
+                        className="flex aspect-square shrink-0 items-center justify-center rounded-2xl border-2 border-amber-200 bg-gradient-to-b from-amber-300 to-amber-500 px-3 text-slate-950 shadow-[0_0_24px_rgba(251,191,36,0.5)] transition hover:scale-105 hover:from-amber-200 hover:to-amber-400 active:scale-95"
+                      >
+                        <Check className="h-6 w-6 stroke-[3]" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
             <div
-              className={`flex flex-col gap-3 rounded-2xl border p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4 ${
-                selected === currentQ.correctIndex
-                  ? "border-emerald-500/50 bg-emerald-950/35 text-emerald-100"
-                  : "border-rose-500/50 bg-rose-950/35 text-rose-100"
+              className={`space-y-4 rounded-3xl border-2 p-5 shadow-2xl sm:p-6 ${
+                isAnswerCorrect
+                  ? "border-emerald-400/70 bg-gradient-to-b from-emerald-950/60 to-[#040c21]"
+                  : "border-rose-400/70 bg-gradient-to-b from-rose-950/60 to-[#040c21]"
               }`}
             >
-              <p className="text-xs leading-relaxed">
-                <strong className="mr-1.5 uppercase tracking-wider">
-                  {selected === currentQ.correctIndex
-                    ? "Correto!"
-                    : "Incorreto:"}
-                </strong>
+              {/* Estado */}
+              <div className="flex items-center gap-2.5">
+                {isAnswerCorrect ? (
+                  <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-400" />
+                ) : (
+                  <XCircle className="h-6 w-6 shrink-0 text-rose-400" />
+                )}
+                <h3
+                  className={`text-lg font-black uppercase tracking-wide ${
+                    isAnswerCorrect ? "text-emerald-300" : "text-rose-300"
+                  }`}
+                >
+                  {isAnswerCorrect ? "Correto!" : "Incorreto"}
+                </h3>
+              </div>
+
+              {/* Resposta correta (e resposta escolhida se errou) */}
+              <div className="space-y-2.5 rounded-2xl border border-white/10 bg-slate-950/55 p-3.5 text-sm">
+                <div>
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-emerald-400/90">
+                    Resposta certa:
+                  </span>
+                  <span className="mt-0.5 block font-semibold text-white">
+                    {LETTERS[currentQ.correctIndex]} —{" "}
+                    {currentQ.options[currentQ.correctIndex]}
+                  </span>
+                </div>
+
+                {!isAnswerCorrect && selected !== null && (
+                  <div>
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-rose-400/90">
+                      A tua resposta:
+                    </span>
+                    <span className="mt-0.5 block font-medium text-rose-200">
+                      {LETTERS[selected]} — {currentQ.options[selected]}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Explicação */}
+              <p className="text-sm leading-relaxed text-slate-200">
                 {currentQ.explanation}
               </p>
+
+              {/* Botão de avançar */}
               <button
                 type="button"
                 onClick={handleNext}
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-white px-5 py-2 text-xs font-black uppercase tracking-wider text-slate-950 hover:bg-amber-300"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white px-6 py-3.5 text-xs font-black uppercase tracking-widest text-slate-950 shadow-lg transition hover:bg-amber-300"
               >
-                {selected === currentQ.correctIndex
+                {isAnswerCorrect
                   ? currentIdx + 1 >= deck.length
                     ? "Ver Estatuto"
                     : "Próxima"
@@ -651,32 +1022,6 @@ export function MillionaireStage() {
             </div>
           )}
         </div>
-
-        {/* Escada de Títulos (desktop) */}
-        <aside className="hidden flex-col gap-1 rounded-3xl border border-blue-900/60 bg-[#040c21]/80 p-3.5 backdrop-blur-md lg:flex">
-          {[...deck].reverse().map((q, revIdx) => {
-            const origIdx = deck.length - 1 - revIdx;
-            const isCurrent = origIdx === currentIdx;
-            const isPassed = origIdx < currentIdx;
-            return (
-              <div
-                key={q.id}
-                className={`flex items-center justify-between gap-2 rounded-xl px-3 py-1 text-xs tabular-nums transition ${
-                  isCurrent
-                    ? "bg-amber-400 font-black text-slate-950 shadow-[0_0_16px_rgba(251,191,36,0.45)]"
-                    : q.safe
-                    ? "font-bold text-white"
-                    : isPassed
-                    ? "text-emerald-400/80"
-                    : "text-blue-300/60"
-                }`}
-              >
-                <span className="shrink-0">{origIdx + 1}</span>
-                <span className="truncate text-right">{q.prize}</span>
-              </div>
-            );
-          })}
-        </aside>
       </main>
     </div>
   );
